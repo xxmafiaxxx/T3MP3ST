@@ -13969,7 +13969,7 @@ app.use('/ui', express.static('docs', {
 const DOC_PAGES = new Set([
   'about.html', 'arsenal.html', 'configs.html', 'ctf.html', 'cves.html', 'dfir.html',
   'evidence.html', 'general.html', 'geospy.html', 'index.html', 'live-scan.html', 'obsidivm.html',
-  'operators.html', 'osint.html', 'gps.html', 'receipts.html', 'self-improve.html', 'settings.html', 'strix.html', 'terminal.html', 'shell.html',
+  'operators.html', 'osint.html', 'gps.html', 'receipts.html', 'self-improve.html', 'settings.html', 'strix.html', 'artex.html', 'terminal.html', 'shell.html',
 ]);
 app.get('/:page', (req: Request, res: Response, next: NextFunction) => {
   const page = String(req.params.page || '');
@@ -14199,6 +14199,176 @@ app.post('/api/strix/ingest', async (req: Request, res: Response) => {
     }
     res.json({ ok: true, ingested, total: vulns.length });
   } catch (e: any) { res.status(500).json({ error: e?.message || String(e) }); }
+});
+
+// =============================================================================
+// ARTEX — autonomous pentest engine sidecar (K:\coding\appDev\ARTEX).
+// Go server (embedded Next.js UI) + PostgreSQL, docker compose on 127.0.0.1:8787
+// (MITM traffic recorder on :8788). This is a PROXY, not a reimplementation: the
+// operator's ARTEX JWT rides from the artex.html page (x-artex-token header,
+// token held in localStorage) or ARTEX_TOKEN env, and every route answers
+// honestly when the sidecar is down — reachable:false is a measured state,
+// never a fake empty list. Auth model per ARTEX server/auth.go: POST
+// /api/auth/login {username,password} → {token}; Bearer on every data route.
+// =============================================================================
+const ARTEX_BASE = String(process.env.ARTEX_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
+const ARTEX_TIMEOUT_MS = 8000;
+
+function artexToken(req: Request): string {
+  const hdr = String(req.header('x-artex-token') || '').trim();
+  return hdr || String(process.env.ARTEX_TOKEN || '').trim();
+}
+
+async function artexFetch(pathname: string, init?: { method?: string; body?: unknown; token?: string }): Promise<{
+  reachable: boolean; status: number | null; body: any; error: string | null;
+}> {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ARTEX_TIMEOUT_MS);
+  try {
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (init?.token) headers.Authorization = `Bearer ${init.token}`;
+    if (init?.body !== undefined) headers['Content-Type'] = 'application/json';
+    const r = await fetch(`${ARTEX_BASE}${pathname}`, {
+      method: init?.method || 'GET',
+      headers,
+      body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: ctl.signal,
+    });
+    const text = await r.text();
+    let parsed: any = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch { parsed = { raw: text.slice(0, 500) }; }
+    return { reachable: true, status: r.status, body: parsed, error: null };
+  } catch (e: any) {
+    const msg = e?.name === 'AbortError' ? `ARTEX did not answer within ${ARTEX_TIMEOUT_MS}ms` : (e?.message || String(e));
+    return { reachable: false, status: null, body: null, error: msg };
+  } finally { clearTimeout(t); }
+}
+
+const artexCount = (body: any): number => Array.isArray(body) ? body.length : (Array.isArray(body?.items) ? body.items.length : 0);
+
+app.get('/api/artex/status', async (req: Request, res: Response) => {
+  const [health, authState] = await Promise.all([artexFetch('/api/health'), artexFetch('/api/auth/status')]);
+  if (!health.reachable) {
+    res.json({ ok: true, reachable: false, base: ARTEX_BASE, error: health.error, note: 'ARTEX sidecar is down — `docker compose up -d` in K:\\coding\\appDev\\ARTEX (or start Docker Desktop first).' });
+    return;
+  }
+  const token = artexToken(req);
+  // /api/health answers {ok:true} only; the initialized flag lives on
+  // /api/auth/status (requireAuth-exempt like /api/health per ARTEX server.go).
+  const init = authState.body && typeof authState.body === 'object' ? authState.body : {};
+  if (!token) {
+    res.json({ ok: true, reachable: true, base: ARTEX_BASE, initialized: init.initialized === true, auth: 'missing', counts: null });
+    return;
+  }
+  // Token probe + counts, in parallel. /api/auth/status is requireAuth-exempt
+  // (reports setup state only), so token validity is measured on a real data route.
+  const [tasks, findings, pending] = await Promise.all([
+    artexFetch('/api/tasks', { token }),
+    artexFetch('/api/exploration/findings', { token }),
+    artexFetch('/api/intercept/pending', { token }),
+  ]);
+  const authOk = tasks.status === 200;
+  res.json({
+    ok: true,
+    reachable: true,
+    base: ARTEX_BASE,
+    initialized: init.initialized === true,
+    auth: authOk ? 'ok' : (tasks.status === 401 ? 'invalid' : `error:${tasks.status}`),
+    counts: authOk ? { tasks: artexCount(tasks.body), findings: artexCount(findings.body), pendingApprovals: artexCount(pending.body) } : null,
+    errors: [tasks.status && tasks.status >= 500 ? tasks.error : null].filter(Boolean),
+  });
+});
+app.post('/api/artex/login', async (req: Request, res: Response) => {
+  const body = (req.body || {}) as any;
+  const username = String(body.username || 'admin').trim();
+  const password = String(body.password || '');
+  if (!password) { res.status(400).json({ ok: false, error: 'password is required' }); return; }
+  // The password is forwarded once and never stored — the token comes back to
+  // the caller (artex.html holds it in localStorage), mirroring ARTEX's own UI.
+  const r = await artexFetch('/api/auth/login', { method: 'POST', body: { username, password } });
+  if (!r.reachable) { res.json({ ok: false, reachable: false, error: r.error }); return; }
+  if (r.status === 200 && r.body?.token) { res.json({ ok: true, token: r.body.token }); return; }
+  res.status(r.status || 502).json({ ok: false, reachable: true, error: r.body?.error || `ARTEX answered ${r.status}` });
+});
+app.get('/api/artex/tasks', async (req: Request, res: Response) => {
+  const r = await artexFetch('/api/tasks', { token: artexToken(req) });
+  if (!r.reachable) { res.json({ ok: false, reachable: false, error: r.error }); return; }
+  res.status(r.status || 502).json({ ok: r.status === 200, reachable: true, tasks: r.status === 200 ? r.body : null, error: r.status !== 200 ? (r.body?.error || `ARTEX answered ${r.status}`) : null });
+});
+app.get('/api/artex/task', async (req: Request, res: Response) => {
+  const id = String(req.query.id || '').trim();
+  if (!id) { res.status(400).json({ error: 'id query param required' }); return; }
+  const token = artexToken(req);
+  const [task, goals, findings] = await Promise.all([
+    artexFetch(`/api/tasks/${encodeURIComponent(id)}`, { token }),
+    artexFetch(`/api/tasks/${encodeURIComponent(id)}/goals`, { token }),
+    artexFetch(`/api/exploration/findings?task=${encodeURIComponent(id)}`, { token }),
+  ]);
+  if (!task.reachable) { res.json({ ok: false, reachable: false, error: task.error }); return; }
+  res.status(task.status || 502).json({
+    ok: task.status === 200, reachable: true,
+    task: task.status === 200 ? task.body : null,
+    goals: goals.status === 200 ? goals.body : null,
+    findings: findings.status === 200 ? findings.body : null,
+    error: task.status !== 200 ? (task.body?.error || `ARTEX answered ${task.status}`) : null,
+  });
+});
+app.get('/api/artex/findings', async (req: Request, res: Response) => {
+  const task = String(req.query.task || '').trim();
+  const path = task ? `/api/exploration/findings?task=${encodeURIComponent(task)}` : '/api/exploration/findings';
+  const r = await artexFetch(path, { token: artexToken(req) });
+  if (!r.reachable) { res.json({ ok: false, reachable: false, error: r.error }); return; }
+  res.status(r.status || 502).json({ ok: r.status === 200, reachable: true, findings: r.status === 200 ? r.body : null, error: r.status !== 200 ? (r.body?.error || `ARTEX answered ${r.status}`) : null });
+});
+app.get('/api/artex/approvals', async (req: Request, res: Response) => {
+  const r = await artexFetch('/api/intercept/pending', { token: artexToken(req) });
+  if (!r.reachable) { res.json({ ok: false, reachable: false, error: r.error }); return; }
+  res.status(r.status || 502).json({ ok: r.status === 200, reachable: true, pending: r.status === 200 ? r.body : null, error: r.status !== 200 ? (r.body?.error || `ARTEX answered ${r.status}`) : null });
+});
+app.post('/api/artex/approvals/decide', async (req: Request, res: Response) => {
+  const body = (req.body || {}) as any;
+  const id = String(body.id || '').trim();
+  const decision = String(body.decision || '').trim();
+  if (!id) { res.status(400).json({ error: 'id is required' }); return; }
+  if (!['allowed', 'denied'].includes(decision)) { res.status(400).json({ error: 'decision must be allowed or denied' }); return; }
+  const r = await artexFetch(`/api/intercept/pending/${encodeURIComponent(id)}/decide`, { method: 'POST', body: { decision }, token: artexToken(req) });
+  if (!r.reachable) { res.json({ ok: false, reachable: false, error: r.error }); return; }
+  res.status(r.status || 502).json({ ok: r.status === 200 || r.status === 204, reachable: true, result: r.status === 200 || r.status === 204 ? r.body : null, error: !(r.status === 200 || r.status === 204) ? (r.body?.error || `ARTEX answered ${r.status}`) : null });
+});
+app.post('/api/artex/ingest', async (req: Request, res: Response) => {
+  const body = (req.body || {}) as any;
+  const task = String(body.task || '').trim();
+  const token = artexToken(req);
+  const path = task ? `/api/exploration/findings?task=${encodeURIComponent(task)}` : '/api/exploration/findings';
+  const r = await artexFetch(path, { token });
+  if (!r.reachable) { res.json({ ok: false, reachable: false, error: r.error }); return; }
+  if (r.status !== 200) { res.status(r.status || 502).json({ ok: false, reachable: true, error: r.body?.error || `ARTEX answered ${r.status}` }); return; }
+  const findings: any[] = Array.isArray(r.body) ? r.body : (Array.isArray(r.body?.items) ? r.body.items : []);
+  if (!findings.length) { res.json({ ok: true, ingested: 0, message: 'No ARTEX findings to ingest.' }); return; }
+  // Map ARTEX FindingDTO → T3MP3ST ledger rows. ARTEX binds evidence quotes and
+  // captured traffic to each finding; the quote rides along as ledger evidence so
+  // the vault shows WHAT the engine saw, not just the claim.
+  let ingested = 0;
+  const sourceTag = 'artex' + (task ? ':' + task : '');
+  for (const f of findings) {
+    if (!f || typeof f !== 'object') continue;
+    try {
+      const title = String(f.name || f.vulnclass || 'ARTEX finding').trim();
+      const severity = String(f.severity || 'medium').toLowerCase();
+      const sev: any = ['critical', 'high', 'medium', 'low', 'info', 'informational'].includes(severity) ? severity : 'medium';
+      const evidenceQuote = typeof f.evidence === 'string' ? f.evidence.trim() : '';
+      upsertMissionFindingToLedger({
+        title,
+        severity: sev,
+        description: String(f.summary || evidenceQuote || ''),
+        evidence: evidenceQuote ? [{ type: 'http', content: evidenceQuote, metadata: { tool: sourceTag } }] : undefined,
+        source: sourceTag,
+        raw: f,
+      } as any);
+      ingested++;
+    } catch { /* one bad record must not abort the batch */ }
+  }
+  res.json({ ok: true, ingested, total: findings.length });
 });
 
 // =============================================================================
