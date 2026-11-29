@@ -76,6 +76,8 @@ export interface ArtexFinding {
 
 export interface EngineConfig {
   goal: string;
+  /** The dedicated target address  the planner aims every intent here. */
+  target: string;
   scope: string;
   budgetMs: number;          // wall-clock for the whole mission
   intentTimeoutMs: number;   // wall-clock per intent
@@ -274,8 +276,17 @@ export async function runArtexMission(state: MissionState, deps: EngineDeps, onT
       state.plannerRounds += 1;
       const known = state.exploration.filter(n => n.kind === 'fact' || n.kind === 'finding').slice(-10)
         .map(n => `- [${n.kind}] ${n.label}`).join('\n');
-      const planRaw = await deps.chat(plannerSystemPrompt(TOOLBELT), `MISSION GOAL: ${state.goal}\nSCOPE: ${state.scope || '(operator did not bound the scope)'}\nKNOWN SO FAR:\n${known || '(nothing yet)'}\n\nProduce the next batch of intents.`);
-      const planned = parsePlannerPlan(planRaw);
+      const planRaw = await deps.chat(plannerSystemPrompt(TOOLBELT), `MISSION GOAL: ${state.goal}\nPRIMARY TARGET: ${state.config.target || '(none given - the planner must refuse to invent one)'}\nSCOPE: ${state.scope || '(operator did not bound the scope)'}\nKNOWN SO FAR:\n${known || '(nothing yet)'}\n\nProduce the next batch of intents. Every intent MUST aim at the PRIMARY TARGET (or an asset discovered FROM it) - never invent a target.`);
+      // A planner round that yields no usable plan (the model answers in prose
+      // once the goal is covered) is a clean WRAP-UP, not a crash — ARTEX's
+      // planner quiet-wrap-up. The work already landed stays landed.
+      let planned: Array<Omit<Intent, 'id' | 'status'>>;
+      try { planned = parsePlannerPlan(planRaw); } catch (e: any) {
+        state.exploration.push(node('fact', `planner produced no usable plan - mission wrap-up (${String(e?.message || e).slice(0, 120)})`));
+        state.status = 'done';
+        state.endedAt = now();
+        return state;
+      }
       const goalNode = state.exploration.find(n => n.kind === 'goal') ?? (state.exploration.push(node('goal', state.goal)), state.exploration[state.exploration.length - 1]);
       for (const p of planned) {
         if (state.intents.length >= state.config.maxIntents) break;

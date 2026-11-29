@@ -14430,6 +14430,8 @@ app.post('/api/artex-engine/mission/start', async (req: Request, res: Response):
     const body = (req.body || {}) as any;
     const goal = String(body.goal || '').trim();
     if (!goal) { res.status(400).json({ error: 'goal is required — what should the engine achieve and prove?' }); return; }
+    const target = String(body.target || '').trim();
+    if (!target) { res.status(400).json({ error: 'target address is required  the dedicated TARGET field, not the goal text' }); return; }
     const scope = String(body.scope || '').trim();
     // The public-target gate: a goal aimed at a non-private host is an ACTIVE
     // operation against the internet — same receipted authorization contract as
@@ -14448,7 +14450,7 @@ app.post('/api/artex-engine/mission/start', async (req: Request, res: Response):
     };
     const id = `axm_${Date.now().toString(36)}`;
     const engineCfg = {
-      goal, scope,
+      goal, scope, target,
       budgetMs: axClamp(body.budgetMs, 30_000, 30 * 60_000, 5 * 60_000),
       intentTimeoutMs: axClamp(body.intentTimeoutMs, 5_000, 120_000, 20_000),
       maxTurns: axClamp(body.maxTurns, 1, 6, 2),
@@ -14478,7 +14480,8 @@ app.post('/api/artex-engine/mission/start', async (req: Request, res: Response):
       }
       console.log(`[T3MP3ST][ARTEX-ENGINE] mission ${id} ${final.status}: ${final.intents.length} intents, ${final.findings.length} findings (PoE1: ${final.findings.filter(x => x.poeLevel === 1).length})`);
     }).catch(() => { /* the state object carries the failure */ });
-    res.json({ ok: true, id, status: state.status, note: authorize ? '' : 'risk:active tools (port_scan) will park awaiting approval — restart the mission with authorize to run them' });
+    const proxyOn = getProxyStatus().enabled;
+    res.json({ ok: true, id, status: state.status, target, egress: { proxyEnabled: proxyOn, note: proxyOn ? 'SOCKS egress ON - curl lanes (http_probe/tech_fingerprint/content_fetch) route through it; WSL lanes (dns_lookup/port_scan) stay direct (WSL2 cannot reach the host SOCKS on Win10)' : 'SOCKS OFF - all tool lanes egress direct' }, note: authorize ? '' : 'risk:active tools (port_scan) will park awaiting approval - restart the mission with authorize to run them' });
   } catch (e: any) {
     res.status(400).json({ error: e?.message || String(e) });
   }

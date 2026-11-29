@@ -1,5 +1,24 @@
 # AGENTS.md — T3MP3ST project
 
+## Session Log — 2026-11-29 (Jarvis) — "MAKE SURE IT USES THE SOCKS + DEDICATED TARGET FIELD": THE NATIVE ENGINE NOW EGRESSES THROUGH THE SOCKS TUNNEL (PROVEN WITH THE EXIT IP QUOTED AS A POE-1 FINDING), AND TARGET ADDRESS IS A FIRST-CLASS FIELD THE PLANNER MUST AIM AT
+
+**Request:** *"make sure it uses the socks. and i dont see a dedicated section to enter target address"*
+
+### SOCKS EGRESS — MEASURED, NOT ASSUMED
+The engine's tool path runs through the arsenal's `runSubprocess`, which already merges `proxySubprocessEnv()` (socks5h + creds + NO_PROXY loopback exemption) for HOST binaries — so the engine's curl lanes (http_probe/tech_fingerprint/content_fetch) ride the SOCKS tunnel automatically, including remote DNS (`socks5h`). WSL lanes (dns_lookup/port_scan) CANNOT reach the Windows-host SOCKS on Win10 (no mirrored networking; documented in the arsenal) — stated honestly in the start response's new `egress` field and the UI instead of hidden behind the badge. **THE PROOF: mission `axm_mx1lkpdd` targeted `https://ifconfig.me/ip` — the engine's own tool lane returned `45.38.107.97` (the Webshare exit), NOT the residential `69.117.202.23`, quoted verbatim as a PoE-1 finding.** Two curl probes I ran MANUALLY without creds were rejected (`User was rejected by the SOCKS5 server`) — the env path carries the credentials, which is exactly why the env route works where my manual probe failed.
+
+### TARGET ADDRESS — FIRST-CLASS, NOT BURIED IN GOAL PROSE
+`EngineConfig.target` + a dedicated highlighted TARGET ADDRESS input on BOTH mission forms (native RUN NATIVE MISSION and the sidecar START MISSION, folded into the description for ARTEX scoping). The planner prompt now carries `PRIMARY TARGET: <target>` and the rule "every intent MUST aim at the PRIMARY TARGET (or an asset discovered FROM it) — never invent a target"; the route REFUSES a start without a target ("target address is required — the dedicated TARGET field, not the goal text"). Test-pinned: the planner user prompt contains the target line and the aiming rule.
+
+### SECOND LIVE-FOUND BUG: A PROSE PLANNER ANSWER CRASHED A COMPLETED MISSION
+Mission `axm_mx1lkpdd` delivered its findings, then the round-2 planner answered in prose ("objective covered") and `parsePlannerPlan` threw → status `failed` for work that had already landed. Ported ARTEX's planner quiet-wrap-up: an unusable plan is a clean `done` with the parse failure recorded as an exploration fact — landed work stays landed. Test-pinned. (Also fixed the test's own clock mismatch: `emptyMission(..., () => 0)` + real-epoch `runArtexMission` now = instant budget exhaustion.)
+
+### Verified
+- tsc 0 · `artex-engine.test.ts` **13/13** (new: PRIMARY TARGET prompt pin, prose-planner wrap-up) · full suite green (1612+ passed at last full run; final run after wrap-up fix) · missions `axm_mx1lkpdd` (SOCKS exit-IP proof) and `axm_mx1ltq8f` (clean done; identical repeats merged by the noise governor) both live.
+- Files: `src/artex-engine/engine.ts` (target field + prompt rule + planner wrap-up), `src/server.ts` (target required + egress field), `docs/artex.html` (both TARGET ADDRESS inputs), `src/__tests__/artex-engine.test.ts` (+2 tests).
+
+**STANDING LESSON: EGRESS IS PROVEN BY THE TOOL'S OWN OUTPUT, NOT BY THE BADGE — the finding that quotes the Webshare exit IP inside a PoE-1 record is the proof; a `proxyEnabled: true` field is a claim.** And the WSL/SOCKS limitation is stated in the response, not papered over. Second: a mission that DELIVERED must not end `failed` because the planner had nothing more to say — wrap-up semantics are part of the engine contract.
+
 ## Session Log — 2026-11-29 (Jarvis) — "I WANT THE TECH CAPABILITIES AND CODE TRANSFERRED OVER": ARTEX'S ENGINE PORTED NATIVELY INTO T3MP3ST — src/artex-engine/ (planner/worker loop, exploration+asset graphs, findings with PoE, budget+noise governors, untrusted boundary) PROVEN ON A LIVE MISSION, ALONGSIDE THE EMBEDDED GO CONSOLE
 
 **Request (final form, third pass):** *"i want the tech capabilities and code transferred over"* — after the read-only page (pass 1) and the proxy+embed (pass 2), this pass transfers the ENGINE ITSELF into the codebase as TypeScript.

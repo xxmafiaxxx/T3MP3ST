@@ -359,6 +359,7 @@
                 <div class="card-head"><div class="card-title">&#128640; START MISSION</div><span class="chip">creates + auto-launches in the ARTEX engine</span></div>
                 <div class="card-body">
                     <div class="field"><label>Mission name <span style="font-weight:400; text-transform:none; color:var(--text-muted);">(optional)</span></label><input id="axMName" placeholder="e.g. External recon - lab range"></div>
+                    <div class="field" style="border:1px solid rgba(255,171,64,0.4); border-radius:8px; padding:10px 12px; background:rgba(255,171,64,0.06);"><label style="color:#ffab40;">&#127760; TARGET ADDRESS <span style="font-weight:400; text-transform:none; color:var(--text-muted);">(dedicated - folded into the mission description for ARTEX scoping)</span></label><input id="axMTarget" placeholder="e.g. 10.0.0.5  ·  app.lab.local"></div>
                     <div class="field"><label>Goal <span style="color:var(--danger);">*</span> <span style="font-weight:400; text-transform:none; color:var(--text-muted);">(what the planner must achieve and prove)</span></label><textarea id="axMGoal" rows="2" placeholder="e.g. Enumerate the attack surface of 10.0.0.5 and prove or rule out the top web vulnerabilities, with captured traffic as evidence"></textarea></div>
                     <div class="field"><label>Description <span style="font-weight:400; text-transform:none; color:var(--text-muted);">(scope, constraints, credentials context)</span></label><textarea id="axMDesc" rows="2" placeholder="e.g. Lab range only. Stay inside 10.0.0.0/24. Noise profile balanced."></textarea></div>
                     <div style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
@@ -393,6 +394,7 @@
                 <div class="card-head"><div class="card-title">&#129302; NATIVE ENGINE PORT  RUNS INSIDE T3MP3ST, NO SIDECAR NEEDED</div><span class="chip" id="axNativeChip">&mdash;</span></div>
                 <div class="card-body">
                     <div class="hint" style="margin-bottom:10px;">ARTEX's tech transferred into this app as TypeScript (<span class="mono">src/artex-engine/</span>): the planner decomposes your goal into one-tool intents, workers execute them through the arsenal with ARTEX's untrusted-output boundary, budget + noise governors and the approval gate; findings land with proof-of-evidence in the exploration graph and the evidence vault. Needs only the LLM key  works even when the Go sidecar is down.</div>
+                    <div class="field" style="border:1px solid rgba(255,171,64,0.4); border-radius:8px; padding:10px 12px; background:rgba(255,171,64,0.06);"><label style="color:#ffab40;">&#127760; TARGET ADDRESS <span style="font-weight:400; text-transform:none; color:var(--text-muted);">(dedicated - the planner aims every intent here)</span></label><input id="axNTarget" placeholder="e.g. 10.0.0.5  ·  http://10.0.0.5:8080  ·  lab.corp"></div>
                     <div class="field"><label>Goal <span style="color:var(--danger);">*</span></label><textarea id="axNGoal" rows="2" placeholder="e.g. Fingerprint the web service on 127.0.0.1:8096 and report any version disclosure"></textarea></div>
                     <div style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
                         <div class="field" style="max-width:220px;"><label>Scope note</label><input id="axNScope" placeholder="lab only / 10.0.0.0/24"></div>
@@ -579,6 +581,8 @@ async function artexLogin(){
 function artexLogout(){ try{ localStorage.removeItem(AX_TOKEN_KEY); }catch(e){} refreshArtex(); }
 async function startArtexMission(){
   const name=document.getElementById('axMName').value.trim();
+  const mTarget=document.getElementById('axMTarget').value.trim();
+  if(!mTarget){ alert('TARGET ADDRESS is required.'); return; }
   const goal=document.getElementById('axMGoal').value.trim();
   const desc=document.getElementById('axMDesc').value.trim();
   const timeout=Number(document.getElementById('axMTimeout').value)||0;
@@ -586,7 +590,7 @@ async function startArtexMission(){
   if(!goal){ alert('A goal is required - what should the planner achieve and prove?'); return; }
   if(!confirm('START MISSION in the ARTEX engine?\n\nGoal: '+goal+'\n\nThe planner will begin decomposing this goal and dispatching worker intents (running real tools) immediately.')) return;
   out.innerHTML='<span class="hint">Starting mission...</span>';
-  const r=await artexApi('missions',{method:'POST',body:JSON.stringify({name:name,goal:goal,description:desc,timeout_seconds:timeout})});
+  const r=await artexApi('missions',{method:'POST',body:JSON.stringify({name:name,goal:goal,description:(mTarget?('Target: '+mTarget+'. '):'')+desc,timeout_seconds:timeout})});
   if(!r||!r.ok){ out.innerHTML='<span style="color:var(--danger);">Mission failed: '+escapeHtml((r&&r.error)||'no answer')+'</span>'; return; }
   const m=r.mission||{};
   out.innerHTML='<span style="color:var(--accent);">MISSION STARTED</span> <span class="mono" style="font-size:10px; color:var(--text-muted);">#'+escapeHtml(String(m.id??'?'))+'</span> - the planner is decomposing the goal in the background. Watch it live in the embedded console below.';
@@ -682,11 +686,13 @@ async function artexIngest(taskId){
 //    NATIVE ENGINE PORT (src/artex-engine/)  no sidecar dependency   
 let axNativeId=null; let axNativePoll=null;
 async function nativeStart(){
+  const target=document.getElementById('axNTarget').value.trim();
   const goal=document.getElementById('axNGoal').value.trim();
-  if(!goal){ alert('A goal is required.'); return; }
+  if(!target){ alert('TARGET ADDRESS is required - where should the engine operate?'); return; }
+  if(!goal){ alert('A goal is required - what should the engine achieve and prove?'); return; }
   const scope=document.getElementById('axNScope').value.trim();
   const maxIntents=Number(document.getElementById('axNMax').value)||6;
-  const r=await fetch(getApiBase()+'/api/artex-engine/mission/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({goal:goal,scope:scope,maxIntents:maxIntents,budgetMs:180000})});
+  const r=await fetch(getApiBase()+'/api/artex-engine/mission/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target:target,goal:goal,scope:scope,maxIntents:maxIntents,budgetMs:180000})});
   let j=null; try{ j=await r.json(); }catch(e){ j={error:'non-JSON answer'}; }
   if(!r.ok||j.error){ alert('Native mission refused: '+(j.error||('HTTP '+r.status))); return; }
   axNativeId=j.id; document.getElementById('axNativeChip').textContent='running'; document.getElementById('axNativeChip').className='chip on';

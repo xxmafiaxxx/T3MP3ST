@@ -20,7 +20,9 @@ import {
 } from '../artex-engine/engine.js';
 
 const cfg = (over: Partial<EngineConfig> = {}): EngineConfig => ({
-  goal: 'probe the lab target', scope: '10.0.0.0/24 lab only',
+  goal: 'probe the lab target',
+  target: 'http://10.0.0.5/',
+  scope: '10.0.0.0/24 lab only',
   budgetMs: 60_000, intentTimeoutMs: 10_000, maxTurns: 2, maxIntents: 6,
   noiseMinIntervalMs: 0, noiseBurst: 4, authorize: '', ...over,
 });
@@ -90,6 +92,20 @@ describe('planner + worker parsing', () => {
 });
 
 describe('the mission loop (fake chat + fake tools)', () => {
+  it('the planner prompt carries the PRIMARY TARGET and the aiming rule — intents never invent a target', async () => {
+    let plannerUser = '';
+    const chat: ChatFn = async (system, user) => {
+      if (system.includes('PLANNER')) { plannerUser = user; return JSON.stringify([
+        { title: 'Fetch root', kind: 'recon', tool: 'http_probe', target: 'http://10.0.0.5/', rationale: 'r' },
+      ]); }
+      return JSON.stringify({ facts: [], findings: [], assets: [] });
+    };
+    const state = emptyMission('t5', 'probe the lab target', 'lab', cfg({ maxIntents: 2 }));
+    await runArtexMission(state, { chat, tool: async () => 'out' });
+    expect(plannerUser).toContain('PRIMARY TARGET: http://10.0.0.5/');
+    expect(plannerUser).toContain('never invent a target');
+  });
+
   it('runs recon intents, frames output, extracts findings into the graph, and parks active tools without authorization', async () => {
     let plannerCalls = 0;
     const chat: ChatFn = async (system) => {
@@ -155,6 +171,23 @@ describe('the mission loop (fake chat + fake tools)', () => {
     });
     expect(done.status).toBe('budget_exhausted');
     expect(done.intents.length).toBeLessThan(50);
+  });
+
+  it('a planner round that answers in prose is a clean wrap-up (done), not a crash - the landed work stays landed', async () => {
+    let rounds = 0;
+    const chat: ChatFn = async (system) => {
+      if (system.includes('PLANNER')) { rounds += 1; return rounds === 1
+        ? JSON.stringify([{ title: 'Fetch', kind: 'recon', tool: 'http_probe', target: 'http://10.0.0.5/', rationale: 'r' }])
+        : 'The objective is fully covered - no further intents are needed.'; }
+      return JSON.stringify({ facts: ['covered'], findings: [{ vulnclass: 'info_disclosure', name: 'Banner', severity: 'low', summary: 's', evidence: 'Server: nginx/1.24' }], assets: [] });
+    };
+    let axClock = 0;
+    const axNow = () => { axClock += 500; return axClock; };
+    const state = emptyMission('t6', 'g', 'lab', cfg({ maxIntents: 4 }), axNow);
+    const done = await runArtexMission(state, { chat, now: axNow, tool: async () => 'HTTP/1.1 200 OK\nServer: nginx/1.24' });
+    expect(done.status).toBe('done');
+    expect(done.findings.length).toBe(1);
+    expect(done.exploration.some(n => n.label.includes('planner produced no usable plan'))).toBe(true);
   });
 
   it('the empty-turn nudge survives one thinking-only worker turn (engine.go port)', async () => {
