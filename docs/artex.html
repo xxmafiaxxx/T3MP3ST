@@ -336,7 +336,7 @@
                             Probing the ARTEX sidecar&hellip;
                         </div>
                         <div id="axLoginForm" style="display:none; margin-top:12px;">
-                            <div class="field"><label>ARTEX username</label><input id="axUser" value="admin" autocomplete="username"></div>
+                            <div class="field"><label>ARTEX username</label><input id="axUser" value="ARTEX" autocomplete="username"></div>
                             <div class="field"><label>ARTEX password</label><input id="axPass" type="password" autocomplete="current-password" placeholder="ARTEX admin password"></div>
                             <div class="hint">The password is forwarded once to the sidecar and never stored; the returned 7-day JWT is held in this browser (localStorage) and sent per request as x-artex-token.</div>
                             <button class="btn btn-primary" style="margin-top:8px;" onclick="artexLogin()">&#128274; LOG IN TO ARTEX</button>
@@ -526,7 +526,7 @@ async function refreshArtex(){
   loadArtexTasks(); loadArtexFindings(); loadArtexApprovals();
 }
 async function artexLogin(){
-  const user=document.getElementById('axUser').value.trim()||'admin';
+  const user=document.getElementById('axUser').value.trim()||'ARTEX';
   const pass=document.getElementById('axPass').value;
   if(!pass){ alert('ARTEX password required'); return; }
   const r=await fetch(getApiBase()+'/api/artex/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:user,password:pass})});

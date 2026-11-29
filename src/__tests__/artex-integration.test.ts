@@ -153,6 +153,12 @@ describe('ARTEX wiring — every touchpoint', () => {
     // token never persisted server-side — the page stores it in localStorage only
     expect(ARTEX_PAGE.includes('t3mp3st_artex_token')).toBe(true);
     expect(ARTEX_PAGE.includes('localStorage.removeItem(AX_TOKEN_KEY)')).toBe(true);
+    // ARTEX's login username is FIXED as the literal "ARTEX" (server/auth.go:648 —
+    // any other name is rejected before the password is even checked), so the form
+    // must default to it: a wrong default turns a correct password into a 401.
+    expect(ARTEX_PAGE.includes('value="ARTEX" autocomplete="username"'), 'login form must default the fixed username ARTEX').toBe(true);
+    expect(ARTEX_PAGE.includes("||'ARTEX';")).toBe(true);
+    expect(ARTEX_PAGE.includes('value="admin"')).toBe(false);
   });
 
   it('artex.html inline scripts all parse (the ui-inline-scripts gate standard)', () => {
