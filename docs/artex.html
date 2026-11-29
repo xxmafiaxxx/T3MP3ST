@@ -355,6 +355,21 @@
                 </div>
             </div>
 
+            <div class="card" style="margin-top:14px; border-left:3px solid var(--accent);">
+                <div class="card-head"><div class="card-title">&#128640; START MISSION</div><span class="chip">creates + auto-launches in the ARTEX engine</span></div>
+                <div class="card-body">
+                    <div class="field"><label>Mission name <span style="font-weight:400; text-transform:none; color:var(--text-muted);">(optional)</span></label><input id="axMName" placeholder="e.g. External recon - lab range"></div>
+                    <div class="field"><label>Goal <span style="color:var(--danger);">*</span> <span style="font-weight:400; text-transform:none; color:var(--text-muted);">(what the planner must achieve and prove)</span></label><textarea id="axMGoal" rows="2" placeholder="e.g. Enumerate the attack surface of 10.0.0.5 and prove or rule out the top web vulnerabilities, with captured traffic as evidence"></textarea></div>
+                    <div class="field"><label>Description <span style="font-weight:400; text-transform:none; color:var(--text-muted);">(scope, constraints, credentials context)</span></label><textarea id="axMDesc" rows="2" placeholder="e.g. Lab range only. Stay inside 10.0.0.0/24. Noise profile balanced."></textarea></div>
+                    <div style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
+                        <div class="field" style="max-width:180px;"><label>Timeout (seconds, 0 = none)</label><input id="axMTimeout" value="0"></div>
+                        <button class="btn btn-primary" style="margin-bottom:2px;" onclick="startArtexMission()">&#128640; START MISSION</button>
+                        <span class="hint" style="flex:1;">The planner splits the goal into intents, workers execute them with real tools, and every action passes ARTEX's approval gates. Manage the full lifecycle in the embedded console below.</span>
+                    </div>
+                    <div id="axMissionResult" style="margin-top:10px;"></div>
+                </div>
+            </div>
+
             <div class="card" style="margin-top:14px;">
                 <div class="card-head"><div class="card-title">&#127919; MISSIONS</div><span class="chip" id="axTasksChip">&mdash;</span></div>
                 <div class="card-body">
@@ -374,7 +389,20 @@
                 </div>
             </div>
 
-            <div class="hint" style="margin-top:14px;">Full planner view, exploration graph, traffic evidence and LLM pool live in the ARTEX UI &mdash; <a href="#" onclick="openArtexUI(); return false;" style="color:#ffab40;">open it here</a>. This page surfaces the sidecar's state and the three operator decisions that matter: approvals, findings and vault ingest.</div>
+            <div class="card" style="margin-top:14px;">
+                <div class="card-head"><div class="card-title">&#9876; THE ORIGINAL ARTEX CONSOLE  EMBEDDED</div>
+                    <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+                        <button class="btn btn-ghost" style="padding:5px 10px; font-size:10px;" onclick="document.getElementById('axOriginalWrap').style.display='block'; this.textContent='&#9650; COLLAPSE';" title="Expand the embedded console">&#9650; EXPAND</button>
+                        <a class="btn btn-ghost" style="padding:5px 10px; font-size:10px; text-decoration:none;" href="http://127.0.0.1:8787/" target="_blank" rel="noopener">STANDALONE &#8599;</a>
+                    </div>
+                </div>
+                <div class="card-body" id="axOriginalWrap" style="display:none; padding:0;">
+                    <iframe id="axOriginal" src="http://127.0.0.1:8787/" title="ARTEX original console" style="width:100%; height:860px; border:0; display:block; background:#0b0f14;"></iframe>
+                </div>
+                <div class="hint" style="padding:8px 14px;">This is the REAL ARTEX console  the planner view, exploration graph, traffic evidence, asset graph and skill editor, served by the sidecar itself (framed with the sidecar's own approval, so nothing is re-hosted or reimplemented). Log in inside the frame if it asks; mission creation there and via START MISSION above hit the same engine.</div>
+            </div>
+
+            <div class="hint" style="margin-top:14px;">START MISSION and the embedded console both drive the same engine. This page additionally surfaces the operator decisions that matter across it: approvals, findings and vault ingest.</div>
         </div>
 <script>
 function escapeHtml(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;'); }
@@ -535,6 +563,27 @@ async function artexLogin(){
   else alert('ARTEX login failed: '+((j&&j.error)||('HTTP '+r.status)));
 }
 function artexLogout(){ try{ localStorage.removeItem(AX_TOKEN_KEY); }catch(e){} refreshArtex(); }
+async function startArtexMission(){
+  const name=document.getElementById('axMName').value.trim();
+  const goal=document.getElementById('axMGoal').value.trim();
+  const desc=document.getElementById('axMDesc').value.trim();
+  const timeout=Number(document.getElementById('axMTimeout').value)||0;
+  const out=document.getElementById('axMissionResult');
+  if(!goal){ alert('A goal is required - what should the planner achieve and prove?'); return; }
+  if(!confirm('START MISSION in the ARTEX engine?\n\nGoal: '+goal+'\n\nThe planner will begin decomposing this goal and dispatching worker intents (running real tools) immediately.')) return;
+  out.innerHTML='<span class="hint">Starting mission...</span>';
+  const r=await artexApi('missions',{method:'POST',body:JSON.stringify({name:name,goal:goal,description:desc,timeout_seconds:timeout})});
+  if(!r||!r.ok){ out.innerHTML='<span style="color:var(--danger);">Mission failed: '+escapeHtml((r&&r.error)||'no answer')+'</span>'; return; }
+  const m=r.mission||{};
+  out.innerHTML='<span style="color:var(--accent);">MISSION STARTED</span> <span class="mono" style="font-size:10px; color:var(--text-muted);">#'+escapeHtml(String(m.id??'?'))+'</span> - the planner is decomposing the goal in the background. Watch it live in the embedded console below.';
+  loadArtexTasks(); loadArtexApprovals();
+}
+async function artexControl(id, action){
+  if(!confirm((action==='pause'?'PAUSE':'RESUME')+' mission '+id+'?')) return;
+  const r=await artexApi('missions/control',{method:'POST',body:JSON.stringify({id:id,action:action})});
+  if(!r||!r.ok){ alert((action==='pause'?'Pause':'Resume')+' failed: '+((r&&r.error)||'no answer')); return; }
+  loadArtexTasks();
+}
 function axStatusChip(st){
   const s=String(st||'').toLowerCase();
   const m={running:['var(--accent)','on'],done:['#26c6da','on'],created:['var(--text-muted)',''],paused:['#ffab40','on'],failed:['var(--danger)','off'],timeout:['var(--danger)','off']};
@@ -546,14 +595,17 @@ async function loadArtexTasks(){
   const r=await artexApi('tasks');
   if(!r||!r.ok||!Array.isArray(r.tasks)){ host.textContent='Missions unavailable: '+escapeHtml((r&&r.error)||'no answer'); chip.textContent='?'; return; }
   chip.textContent=r.tasks.length+' mission'+(r.tasks.length===1?'':'s');
-  if(!r.tasks.length){ host.textContent='No missions yet - create one in the ARTEX UI (OPEN ARTEX UI, top right). A mission is a goal the planner splits into intents that workers execute with real tools.'; return; }
+  if(!r.tasks.length){ host.textContent='No missions yet - START MISSION above. A mission is a goal the planner splits into intents that workers execute with real tools.'; return; }
   host.innerHTML=r.tasks.slice(0,25).map(t=>{
     const id=escapeHtml(String(t.id??''));
     const goal=escapeHtml(String(t.goal||t.description||'(no goal text)').slice(0,180));
+    const st=String(t.status||'').toLowerCase();
+    const ctl= st==='running' ? '<button class="btn btn-ghost" style="padding:4px 9px; font-size:9.5px;" onclick="artexControl(\''+id+'\',\'pause\')">&#10074;&#10074; PAUSE</button>' : (st==='paused' ? '<button class="btn btn-primary" style="padding:4px 9px; font-size:9.5px;" onclick="artexControl(\''+id+'\',\'resume\')">&#9654; RESUME</button>' : '');
     return '<div style="padding:9px 0; border-bottom:1px solid var(--border-color);">' +
       '<div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">'+axStatusChip(t.status)+
       '<span class="mono" style="font-size:10px; color:var(--text-muted);">#'+id+'</span>'+
       '<span style="flex:1; min-width:200px;">'+goal+'</span>'+
+      ctl+
       '<button class="btn btn-ghost" style="padding:4px 9px; font-size:9.5px;" onclick="artexIngest(\''+id+'\')">&#11014; INGEST</button></div>'+
       '</div>';
   }).join('');

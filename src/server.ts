@@ -14335,6 +14335,36 @@ app.post('/api/artex/approvals/decide', async (req: Request, res: Response) => {
   if (!r.reachable) { res.json({ ok: false, reachable: false, error: r.error }); return; }
   res.status(r.status || 502).json({ ok: r.status === 200 || r.status === 204, reachable: true, result: r.status === 200 || r.status === 204 ? r.body : null, error: !(r.status === 200 || r.status === 204) ? (r.body?.error || `ARTEX answered ${r.status}`) : null });
 });
+app.post('/api/artex/missions', async (req: Request, res: Response) => {
+  // START A MISSION: ARTEX POST /api/tasks {name?, description, goal, timeout_seconds?}.
+  // ARTEX auto-launches on 201 — goal decomposition proceeds in the background
+  // (launchTask is async) — so a created mission is a RUNNING mission.
+  const body = (req.body || {}) as any;
+  const goal = String(body.goal || '').trim();
+  if (!goal) { res.status(400).json({ error: 'goal is required — what should the planner achieve?' }); return; }
+  const payload: Record<string, unknown> = {
+    goal,
+    description: String(body.description || '').trim() || 'Unnamed task',
+  };
+  const name = String(body.name || '').trim();
+  if (name) payload.name = name;
+  const timeout = Number(body.timeout_seconds || 0);
+  if (Number.isFinite(timeout) && timeout > 0) payload.timeout_seconds = Math.floor(timeout);
+  const r = await artexFetch('/api/tasks', { method: 'POST', body: payload, token: artexToken(req) });
+  if (!r.reachable) { res.json({ ok: false, reachable: false, error: r.error }); return; }
+  res.status(r.status || 502).json({ ok: r.status === 201, reachable: true, mission: r.status === 201 ? r.body : null, error: r.status !== 201 ? (r.body?.error || `ARTEX answered ${r.status}`) : null });
+});
+app.post('/api/artex/missions/control', async (req: Request, res: Response) => {
+  // PAUSE | RESUME a mission: ARTEX POST /api/tasks/{id}/control {action}.
+  const body = (req.body || {}) as any;
+  const id = String(body.id || '').trim();
+  const action = String(body.action || '').trim();
+  if (!id) { res.status(400).json({ error: 'id is required' }); return; }
+  if (!['pause', 'resume'].includes(action)) { res.status(400).json({ error: 'action must be pause or resume' }); return; }
+  const r = await artexFetch(`/api/tasks/${encodeURIComponent(id)}/control`, { method: 'POST', body: { action }, token: artexToken(req) });
+  if (!r.reachable) { res.json({ ok: false, reachable: false, error: r.error }); return; }
+  res.status(r.status || 502).json({ ok: r.status === 200, reachable: true, result: r.status === 200 ? r.body : null, error: r.status !== 200 ? (r.body?.error || `ARTEX answered ${r.status}`) : null });
+});
 app.post('/api/artex/ingest', async (req: Request, res: Response) => {
   const body = (req.body || {}) as any;
   const task = String(body.task || '').trim();

@@ -1,5 +1,25 @@
 # AGENTS.md — T3MP3ST project
 
+## Session Log — 2026-11-29 (Jarvis) — "I ASKED YOU TO BRING ARTEX TECH INTO THE APP": THE READ-ONLY PAGE WAS THE WRONG ANSWER — MISSIONS NOW START FROM T3MP3ST (create + auto-launch + pause/resume), AND THE ORIGINAL ARTEX CONSOLE IS EMBEDDED IN THE PANEL (sidecar frame policy patched + image rebuilt)
+
+**Request (correction mid-session):** *"that is not what i asked for. i asked you to bring artex tech into the app. we are still using the artex engine. i want its capabilities integrated into this app. and this looks nothing like original. where are places to start missions"* — the first pass shipped a read-only status page; this pass delivers the operator actions and the original console.
+
+### THE CORRECTION, HONESTLY
+Round 1 integrated ARTEX as a status/read surface (login, missions list, findings, approvals, ingest) but had NO place to START a mission and did not embed the original console — Raul's complaint was accurate on both counts. The architecture stays "engine stays Go, panel drives it" (the engine IS the tech; re-porting a Go multi-agent planner to TS is not integration), but every OPERATOR ACTION is now native: start, pause/resume, and the real console framed in the app.
+
+### WHAT SHIPPED IN THIS PASS
+1. **START MISSION from T3MP3ST** — `POST /api/artex/missions` proxies ARTEX `POST /api/tasks` (`{name?, description, goal, timeout_seconds?}` → 201, **auto-launches**: `launchTask` is async, goal decomposition proceeds in the background, so a created mission is a RUNNING mission). Goal-less creates are refused locally before ARTEX is contacted. The page's START MISSION card (name/goal/description/timeout + confirm) posts through it.
+2. **Mission control** — `POST /api/artex/missions/control` proxies `POST /api/tasks/{id}/control` (`pause|resume` gate enforced locally); mission rows render PAUSE/RESUME per status.
+3. **THE ORIGINAL ARTEX CONSOLE EMBEDDED** — ARTEX's own console (planner view, exploration graph, traffic evidence, asset graph, skill editor) now renders inside the panel: patched ARTEX `server/security_headers.go` to replace `X-Frame-Options: SAMEORIGIN` + `frame-ancestors 'self'` with `frame-ancestors 'self' http://127.0.0.1:3333 http://localhost:3333` (XFO has no allowlist form and would override the CSP), updated its `webui_headers_test.go` fixture, rebuilt the `artex:local` image + restarted the containers (docker compose build/up, ~4 min). The page embeds `<iframe src="http://127.0.0.1:8787/">` (expandable, STANDALONE link beside it) — the real UI, logged in inside the frame, driving the same engine as START MISSION. Measured: the sidecar now serves the new CSP and no XFO.
+4. **A second real bug the same way as round 1's:** ARTEX's login username is FIXED as the literal `"ARTEX"` (`server/auth.go:648` rejects any other name before the password is checked) — the form defaulted to `admin`, which would have turned a correct password into "Incorrect username or password". Default fixed + test-pinned. Discovered from `reset-password.sh` ("the login username is fixed as ARTEX"), not guessed.
+
+### Verified
+- tsc 0 · `artex-integration.test.ts` **12/12** (new: missions create→auto-launch through the mock, pause/resume round-trip with control-calls receipt, local goal/action gates) · full suite green.
+- **Live against the real engine**: `POST /api/artex/missions` → 401 passthrough (reaches the real sidecar; the operator's login unlocks it); sidecar serves `frame-ancestors 'self' http://127.0.0.1:3333 http://localhost:3333` and no XFO; `/ui/artex.html` serves 200 (57,382 bytes) with START MISSION card, control buttons, and the iframe. Server restarted on :3333 with the new dist; ARTEX containers restarted on the patched image.
+- Files: `src/server.ts` (+2 routes), `docs/artex.html` (rebuilt by the installer), `src/__tests__/artex-integration.test.ts` (+missions suite, username pin), ARTEX checkout `server/security_headers.go` + `server/webui_headers_test.go` (patched, outside this repo), `.scratch/build-artex-page.mjs` (installer extended).
+
+**STANDING LESSON: "INTEGRATE X" MEANS THE OPERATOR'S ACTIONS, NOT THE OPERATOR'S DASHBOARD — a read-only status page is a report, not an integration.** When the complaint is "where are places to start missions," the answer is a START button wired to the engine's create API plus the engine's own console, not better status rendering. Second: an embed needs the frame policy of the THING BEING FRAMED — one header patch in the engine's source (plus its own test fixture) opened the whole original console into the panel without re-hosting or reimplementing a line of it.
+
 ## Session Log — 2026-11-29 (Jarvis) — "INTEGRATE ARTEX INTO THIS ENGINE": THE GO PENTEST SIDECAR (ALREADY RUNNING ON :8787) PROXIED INTO T3MP3ST — 7 ROUTES + OPERATOR PAGE + NAV ON ALL 24 PAGES, AND THE NAV SURGERY THAT REPAIRED A LATENT 3-LINE MALFORMED STRIX ITEM ON EVERY PAGE
 
 **Request:** *"integrate artex into this engine K:\coding\appDev\ARTEX — analyze the code and in folders and integrate it into this engine — go"*

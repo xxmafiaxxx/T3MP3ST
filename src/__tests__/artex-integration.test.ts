@@ -44,6 +44,8 @@ const mockFindings = [
   },
 ];
 const mockPending = [{ id: 'ap1', description: 'worker requests to run nuclei against http://10.0.0.5:8080' }];
+const mockMissions: Array<Record<string, unknown>> = [];
+let controlCalls: Array<{ id: string; action: string }> = [];
 
 let mock: Server | null = null;
 let mockPort = 0;
@@ -64,14 +66,42 @@ function startMock(): Promise<number> {
         req.on('end', () => {
           try {
             const body = JSON.parse(raw || '{}');
-            if (body.username === 'admin' && body.password === 'good-pass') return json(200, { token: MOCK_TOKEN });
+            if (body.username === 'ARTEX' && body.password === 'good-pass') return json(200, { token: MOCK_TOKEN });
             return json(401, { error: 'Incorrect username or password' });
           } catch { return json(400, { error: 'bad json' }); }
         });
         return;
       }
       if (!ok) return json(401, { error: 'Unauthorized' });
-      if (url.pathname === '/api/tasks') return json(200, [{ id: 1, goal: 'demo goal', status: 'running' }, { id: 2, goal: 'task two', status: 'created' }]);
+      if (url.pathname === '/api/tasks') {
+        if (req.method === 'POST') {
+          let raw = '';
+          req.on('data', (c) => { raw += c; });
+          req.on('end', () => {
+            try {
+              const body = JSON.parse(raw || '{}');
+              if (!String(body.goal || '').trim()) return json(400, { error: 'goal is empty' });
+              const mission = { id: String(100 + mockMissions.length + 1), goal: String(body.goal), description: String(body.description || ''), status: 'running', created_at: new Date().toISOString() };
+              mockMissions.push(mission);
+              return json(201, mission);   // ARTEX auto-launches on 201
+            } catch { return json(400, { error: 'bad json' }); }
+          });
+          return;
+        }
+        return json(200, mockMissions.length ? mockMissions : [{ id: 1, goal: 'demo goal', status: 'running' }, { id: 2, goal: 'task two', status: 'created' }]);
+      }
+      const ctlMatch = url.pathname.match(/^\/api\/tasks\/([^/]+)\/control$/);
+      if (ctlMatch && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          const body = JSON.parse(raw || '{}');
+          if (!['pause', 'resume'].includes(String(body.action))) return json(400, { error: 'action must be pause|resume' });
+          controlCalls.push({ id: ctlMatch[1], action: String(body.action) });
+          return json(200, { ok: true, action: body.action });
+        });
+        return;
+      }
       if (url.pathname === '/api/exploration/findings') {
         const task = url.searchParams.get('task');
         if (task === '2') return json(200, mockFindings.filter(f => f.task_id === task));
@@ -123,7 +153,7 @@ async function spawnServer(envExtra: Record<string, string>): Promise<{ proc: Ch
 
 describe('ARTEX wiring — every touchpoint', () => {
   it('all six proxy routes + the sidecar constants are registered in server.ts', () => {
-    for (const route of ['/api/artex/status', '/api/artex/login', '/api/artex/tasks', '/api/artex/task', '/api/artex/findings', '/api/artex/approvals', '/api/artex/ingest']) {
+    for (const route of ['/api/artex/status', '/api/artex/login', '/api/artex/tasks', '/api/artex/task', '/api/artex/findings', '/api/artex/approvals', '/api/artex/ingest', '/api/artex/missions', '/api/artex/missions/control']) {
       expect(SERVER_SRC.includes(`'${route}'`), `route ${route} missing`).toBe(true);
     }
     expect(SERVER_SRC.includes('ARTEX_BASE'), 'ARTEX_BASE constant missing').toBe(true);
@@ -210,7 +240,7 @@ describe('ARTEX proxy — live against a mock sidecar', () => {
     expect(wrongBody.ok).toBe(false);
     expect(wrongBody.error).toBe('Incorrect username or password'); // ARTEX's own message, passed through
 
-    const right = await (await fetch(`${base}/api/artex/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'admin', password: 'good-pass' }) })).json() as any;
+    const right = await (await fetch(`${base}/api/artex/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'ARTEX', password: 'good-pass' }) })).json() as any;
     expect(right.ok).toBe(true);
     expect(right.token).toBe(MOCK_TOKEN);
     // the server source never persists a password
@@ -240,6 +270,33 @@ describe('ARTEX proxy — live against a mock sidecar', () => {
     // the decision gate refuses anything else before ARTEX is ever contacted
     const badDecision = await fetch(`${base}/api/artex/approvals/decide`, { method: 'POST', headers: { ...H, 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'ap1', decision: 'yolo' }) });
     expect(badDecision.status).toBe(400);
+  });
+
+  it('missions: START creates + auto-launches through ARTEX; control pauses/resumes; goal-less creates are refused before ARTEX is contacted', async () => {
+    const base = `http://127.0.0.1:${portA}`;
+    const H = { 'x-artex-token': MOCK_TOKEN, 'Content-Type': 'application/json' };
+
+    // a goal-less create is refused locally
+    const noGoal = await fetch(`${base}/api/artex/missions`, { method: 'POST', headers: H, body: JSON.stringify({ description: 'no goal' }) });
+    expect(noGoal.status).toBe(400);
+
+    // the real flow: goal + description + name + timeout -> 201 auto-launched mission
+    const created = await (await fetch(`${base}/api/artex/missions`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ name: 'lab sweep', goal: 'Enumerate 10.0.0.5 and prove or rule out the top web vulnerabilities', description: 'Lab range only', timeout_seconds: 3600 }),
+    })).json() as any;
+    expect(created.ok).toBe(true);
+    expect(created.mission.status).toBe('running');   // ARTEX auto-launches on 201
+    const mid = String(created.mission.id);
+
+    // pause + resume round-trip, with the action gate enforced locally
+    const badAction = await fetch(`${base}/api/artex/missions/control`, { method: 'POST', headers: H, body: JSON.stringify({ id: mid, action: 'nuke' }) });
+    expect(badAction.status).toBe(400);
+    const pause = await (await fetch(`${base}/api/artex/missions/control`, { method: 'POST', headers: H, body: JSON.stringify({ id: mid, action: 'pause' }) })).json() as any;
+    expect(pause.ok).toBe(true);
+    const resume = await (await fetch(`${base}/api/artex/missions/control`, { method: 'POST', headers: H, body: JSON.stringify({ id: mid, action: 'resume' }) })).json() as any;
+    expect(resume.ok).toBe(true);
+    expect(controlCalls).toEqual([{ id: mid, action: 'pause' }, { id: mid, action: 'resume' }]);
   });
 
   it('ingest maps ARTEX FindingDTO rows into the T3MP3ST ledger with the evidence quote attached', async () => {
