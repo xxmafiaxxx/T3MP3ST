@@ -1,5 +1,34 @@
 # AGENTS.md — T3MP3ST project
 
+## Session Log — 2026-11-29 (Jarvis) — "I WANT THE TECH CAPABILITIES AND CODE TRANSFERRED OVER": ARTEX'S ENGINE PORTED NATIVELY INTO T3MP3ST — src/artex-engine/ (planner/worker loop, exploration+asset graphs, findings with PoE, budget+noise governors, untrusted boundary) PROVEN ON A LIVE MISSION, ALONGSIDE THE EMBEDDED GO CONSOLE
+
+**Request (final form, third pass):** *"i want the tech capabilities and code transferred over"* — after the read-only page (pass 1) and the proxy+embed (pass 2), this pass transfers the ENGINE ITSELF into the codebase as TypeScript.
+
+### WHAT WAS PORTED (Go source → src/artex-engine/engine.ts)
+- **Planner/worker loop** (server/engine.go): goal → LLM decomposition into one-tool intents → serial worker execution → write-back to the blackboard → re-plan with the facts learned so far. Empty-turn nudge ported (one thinking-only/garbage worker turn is retried with ARTEX's idle-turn reminder before the intent is marked done).
+- **Two linked graphs** (db/schema.sql): exploration nodes (begin/goal/intent/fact/finding) + edges (spawned/produced/discovered/proved), and the asset graph (target/discovered hosts with sources).
+- **Findings with proof-of-evidence** (db/findings.go FindingDTO PoE): a finding scores PoE 1 only when its evidence QUOTES the captured tool output — an assertion that appears nowhere in the output scores 0; verification starts pending.
+- **Budget governor** (engine_budget.go/timeout): wall-clock per mission + per intent, intents cap as a PLANNING bound (the cap never strands a planned intent — the loop restructure that fixed this is recorded below), maxTurns with the idle-turn nudge.
+- **Noise governor** (noise.go): per-host request floor, identical-request merge per mission, bounded wait instead of a busy spin.
+- **Untrusted-output boundary** (assembly.go mcpUntrustedNote + the framing policy): every tool description carries the injection-defense note verbatim in spirit, and tool output reaches the worker wrapped in NONCE-FRAMED `<<<UNTRUSTED nonce=…>>>` markers — a target cannot forge the close marker it has not seen.
+- **Approval gate**: risk:active tools (port_scan) park as `awaiting_approval` without the operator's written authorize — they never execute, they wait. Passive tools run free.
+
+### THE ENGINE IS DEPENDENCY-INJECTED (the cairn-engine pattern)
+`runArtexMission(state, {chat, tool})` — the server wires `chat` to `resolveGeneralLLMConfig` + `LLMBackbone` and `tool` to the arsenal's `runSubprocess` (real curl/dig/nmap through the WSL locator); tests inject fakes. Routes: `POST /api/artex-engine/mission/start` (detached, Cairn-style id), `GET /missions`, `GET /mission?id=`, `POST /mission/control` (cancel), findings auto-upserted into the evidence ledger at mission end with source `artex-engine:<id>`.
+
+### PROVEN LIVE, NOT ASSERTED
+`axm_mx1kcohh` vs the loopback Drupal lab: 2 planner rounds → 4 intents ALL EXECUTED (http_probe, dns_lookup, tech_fingerprint, http_probe — real binaries), 1 asset discovered, **0 findings** — the honest zero (the lab's headers carry no version banner; the worker did not fabricate a claim). Status `done` in under a minute.
+
+### THE LOOP BUG THE ENGINE'S OWN TESTS CAUGHT
+The intents cap fired AFTER the planner filled to the cap, stranding the final planned batch and reporting `budget_exhausted` for a mission that had done nothing wrong. The loop now treats the cap as a PLANNING bound (checked before planning → clean `done`) and wall-clock as the only mid-round stop. Also caught: `emptyMission(now = Date.now())` evaluated to a NUMBER (tests died on `now is not a function`), a tautology in `poeLevel` (both branches returned 1 — a fabricated-looking finding would have scored PoE 1), and the fake-clock test needed to seed `emptyMission` with its own clock.
+
+### Verified
+- tsc 0 · `artex-engine.test.ts` **11/11** (frame round-trip + nonce uniqueness, injection note on every tool, noise floor/merge, planner parse + refusal, PoE quoting, the full loop: gate parks active tools, authorize runs them, budget cut, nudge recovery) · **full suite 132 files, 1611 passed, 38 skipped**.
+- UI: NATIVE ENGINE PORT section on artex.html (start form + live intents/findings/graph poll every 2.5s) — works even when the Go sidecar is down; the sidecar proxy + embedded original console remain for the full experience.
+- Files: `src/artex-engine/engine.ts` (new, the port), `src/server.ts` (+4 routes), `src/__tests__/artex-engine.test.ts` (new), `docs/artex.html` (native section), `.scratch/build-artex-page.mjs` (installer extended).
+
+**STANDING LESSON: "TRANSFERRED" MEANS THE CODE RUNS HERE, ON OUR INFRASTRUCTURE, TESTED BY OUR GATE — a proxy to someone else's binary is integration, not transfer.** The honest architecture that came out of three passes: the Go sidecar stays for its full console + MITM recorder, AND the capabilities live natively in TypeScript where T3MP3ST's LLM backbone, arsenal, receipts and evidence ledger carry them. Second: an engine loop is proven by its tests driving a FULL mission with fakes — unit tests of the pieces let a cap-check strand a planned intent silently until the loop test ran the whole thing.
+
 ## Session Log — 2026-11-29 (Jarvis) — "I ASKED YOU TO BRING ARTEX TECH INTO THE APP": THE READ-ONLY PAGE WAS THE WRONG ANSWER — MISSIONS NOW START FROM T3MP3ST (create + auto-launch + pause/resume), AND THE ORIGINAL ARTEX CONSOLE IS EMBEDDED IN THE PANEL (sidecar frame policy patched + image rebuilt)
 
 **Request (correction mid-session):** *"that is not what i asked for. i asked you to bring artex tech into the app. we are still using the artex engine. i want its capabilities integrated into this app. and this looks nothing like original. where are places to start missions"* — the first pass shipped a read-only status page; this pass delivers the operator actions and the original console.

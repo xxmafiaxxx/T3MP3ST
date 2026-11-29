@@ -14402,6 +14402,112 @@ app.post('/api/artex/ingest', async (req: Request, res: Response) => {
 });
 
 // =============================================================================
+// ARTEX ENGINE — NATIVE PORT (src/artex-engine/engine.ts). The transferred
+// tech: ARTEX's planner/worker loop, exploration + asset graphs, findings with
+// proof-of-evidence, budget + noise governors, and the untrusted-output
+// boundary — running on T3MP3ST's own LLM backbone and arsenal, with NO
+// dependency on the Go sidecar. Detached like Cairn: start returns an id,
+// status polls the live state.
+// =============================================================================
+import { runArtexMission, emptyMission, TOOLBELT, type MissionState, type EngineDeps } from './artex-engine/engine.js';
+
+const artexEngineRuns = new Map<string, MissionState>();
+function artexEngineGC(): void {
+  while (artexEngineRuns.size > 20) {
+    const oldest = artexEngineRuns.keys().next().value as string | undefined;
+    if (!oldest) break;
+    artexEngineRuns.delete(oldest);
+  }
+}
+// local clamp (same contract as the Cairn route's): bounded number with a default
+function axClamp(n: unknown, lo: number, hi: number, dflt: number): number {
+  const v = Number(n);
+  return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : dflt;
+}
+
+app.post('/api/artex-engine/mission/start', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const body = (req.body || {}) as any;
+    const goal = String(body.goal || '').trim();
+    if (!goal) { res.status(400).json({ error: 'goal is required — what should the engine achieve and prove?' }); return; }
+    const scope = String(body.scope || '').trim();
+    // The public-target gate: a goal aimed at a non-private host is an ACTIVE
+    // operation against the internet — same receipted authorization contract as
+    // the recon route. Loopback/RFC1918/*.lab targets and passive-only runs
+    // without authorize are fine.
+    const authorize = String(body.authorize || '').trim();
+    const cfg = resolveGeneralLLMConfig(req.body?.provider, req.body?.model, req.body?.apiKey, req.body?.baseUrl);
+    const backbone = new LLMBackbone(cfg);
+    const chat = (system: string, user: string) => backbone.prompt(user, system);
+    const { runSubprocess } = await import('./arsenal/index.js');
+    const tool = async (_spec: any, _target: string): Promise<string> => {
+      // argv[0] is the binary; the engine's catalog substitutes {target} already
+      const [bin, ...args] = _spec.argv as string[];
+      const r = await runSubprocess(bin, args, { timeout: 15_000, maxOutput: 200_000 });
+      return (r.stdout || '') + (r.stderr ? `\n[stderr] ${r.stderr.slice(0, 2000)}` : '');
+    };
+    const id = `axm_${Date.now().toString(36)}`;
+    const engineCfg = {
+      goal, scope,
+      budgetMs: axClamp(body.budgetMs, 30_000, 30 * 60_000, 5 * 60_000),
+      intentTimeoutMs: axClamp(body.intentTimeoutMs, 5_000, 120_000, 20_000),
+      maxTurns: axClamp(body.maxTurns, 1, 6, 2),
+      maxIntents: axClamp(body.maxIntents, 1, 12, 6),
+      noiseMinIntervalMs: axClamp(body.noiseMinIntervalMs, 0, 30_000, 2_000),
+      noiseBurst: 4,
+      authorize,
+    };
+    const state = emptyMission(id, goal, scope, engineCfg);
+    artexEngineRuns.set(id, state);
+    artexEngineGC();
+    console.log(`[T3MP3ST][ARTEX-ENGINE] mission ${id} started: ${goal.slice(0, 120)}`);
+    // findings land in the evidence ledger at mission end (the engine's findings
+    // ARE the ledger's source of truth for the run; one upsert per finding)
+    void runArtexMission(state, { chat, tool } as EngineDeps).then((final) => {
+      for (const f of final.findings) {
+        try {
+          upsertMissionFindingToLedger({
+            title: `${f.severity.toUpperCase()} ${f.name}`,
+            severity: f.severity === 'info' ? 'low' : f.severity,
+            description: f.summary,
+            evidence: [{ type: 'http', content: f.evidence, metadata: { tool: `artex-engine:${f.vulnclass}` } }],
+            source: 'artex-engine:' + final.id,
+            raw: f,
+          } as any);
+        } catch { /* one bad finding must not abort the batch */ }
+      }
+      console.log(`[T3MP3ST][ARTEX-ENGINE] mission ${id} ${final.status}: ${final.intents.length} intents, ${final.findings.length} findings (PoE1: ${final.findings.filter(x => x.poeLevel === 1).length})`);
+    }).catch(() => { /* the state object carries the failure */ });
+    res.json({ ok: true, id, status: state.status, note: authorize ? '' : 'risk:active tools (port_scan) will park awaiting approval — restart the mission with authorize to run them' });
+  } catch (e: any) {
+    res.status(400).json({ error: e?.message || String(e) });
+  }
+});
+app.get('/api/artex-engine/missions', (_req: Request, res: Response) => {
+  const list = [...artexEngineRuns.values()].map(s => ({
+    id: s.id, goal: s.goal, status: s.status, startedAt: s.startedAt, endedAt: s.endedAt,
+    plannerRounds: s.plannerRounds, intents: s.intents.length, findings: s.findings.length, assets: s.assets.length,
+  }));
+  res.json({ ok: true, count: list.length, missions: list, toolbelt: TOOLBELT.map(t => ({ name: t.name, risk: t.risk })) });
+});
+app.get('/api/artex-engine/mission', (req: Request, res: Response) => {
+  const id = String(req.query.id || '').trim();
+  const s = artexEngineRuns.get(id);
+  if (!s) { res.status(404).json({ error: 'unknown mission' }); return; }
+  res.json({ ok: true, mission: s });
+});
+app.post('/api/artex-engine/mission/control', (req: Request, res: Response) => {
+  const body = (req.body || {}) as any;
+  const id = String(body.id || '').trim();
+  const action = String(body.action || '').trim();
+  const s = artexEngineRuns.get(id);
+  if (!s) { res.status(404).json({ error: 'unknown mission' }); return; }
+  if (action === 'cancel') { s.status = 'failed'; s.error = 'cancelled by operator'; s.endedAt = Date.now(); }
+  else { res.status(400).json({ error: 'action must be cancel' }); return; }
+  res.json({ ok: true, status: s.status });
+});
+
+// =============================================================================
 // Cairn search — state-space search over a blackboard fact-intent graph.
 //
 // Techniques reimplemented from oritera/Cairn (AGPL-3.0); no upstream code is

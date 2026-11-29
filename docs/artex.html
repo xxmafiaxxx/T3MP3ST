@@ -389,6 +389,20 @@
                 </div>
             </div>
 
+            <div class="card" style="margin-top:14px; border-left:3px solid #26c6da;">
+                <div class="card-head"><div class="card-title">&#129302; NATIVE ENGINE PORT  RUNS INSIDE T3MP3ST, NO SIDECAR NEEDED</div><span class="chip" id="axNativeChip">&mdash;</span></div>
+                <div class="card-body">
+                    <div class="hint" style="margin-bottom:10px;">ARTEX's tech transferred into this app as TypeScript (<span class="mono">src/artex-engine/</span>): the planner decomposes your goal into one-tool intents, workers execute them through the arsenal with ARTEX's untrusted-output boundary, budget + noise governors and the approval gate; findings land with proof-of-evidence in the exploration graph and the evidence vault. Needs only the LLM key  works even when the Go sidecar is down.</div>
+                    <div class="field"><label>Goal <span style="color:var(--danger);">*</span></label><textarea id="axNGoal" rows="2" placeholder="e.g. Fingerprint the web service on 127.0.0.1:8096 and report any version disclosure"></textarea></div>
+                    <div style="display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap;">
+                        <div class="field" style="max-width:220px;"><label>Scope note</label><input id="axNScope" placeholder="lab only / 10.0.0.0/24"></div>
+                        <div class="field" style="max-width:120px;"><label>Max intents</label><input id="axNMax" value="6"></div>
+                        <button class="btn btn-primary" style="margin-bottom:2px;" onclick="nativeStart()">&#129302; RUN NATIVE MISSION</button>
+                    </div>
+                    <div id="axNativeOut" style="margin-top:12px; font-size:12px; color:var(--text-secondary);">No native mission running.</div>
+                </div>
+            </div>
+
             <div class="card" style="margin-top:14px;">
                 <div class="card-head"><div class="card-title">&#9876; THE ORIGINAL ARTEX CONSOLE  EMBEDDED</div>
                     <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
@@ -664,6 +678,39 @@ async function artexIngest(taskId){
   const r=await artexApi('ingest',{method:'POST',body:JSON.stringify(body)});
   if(!r||!r.ok){ alert('Ingest failed: '+((r&&r.error)||'no answer')); return; }
   alert('Ingested '+r.ingested+' finding(s)'+(taskId?' from mission '+taskId:'')+' into the T3MP3ST evidence vault.'+(r.message?(' '+r.message):''));
+}
+//    NATIVE ENGINE PORT (src/artex-engine/)  no sidecar dependency   
+let axNativeId=null; let axNativePoll=null;
+async function nativeStart(){
+  const goal=document.getElementById('axNGoal').value.trim();
+  if(!goal){ alert('A goal is required.'); return; }
+  const scope=document.getElementById('axNScope').value.trim();
+  const maxIntents=Number(document.getElementById('axNMax').value)||6;
+  const r=await fetch(getApiBase()+'/api/artex-engine/mission/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({goal:goal,scope:scope,maxIntents:maxIntents,budgetMs:180000})});
+  let j=null; try{ j=await r.json(); }catch(e){ j={error:'non-JSON answer'}; }
+  if(!r.ok||j.error){ alert('Native mission refused: '+(j.error||('HTTP '+r.status))); return; }
+  axNativeId=j.id; document.getElementById('axNativeChip').textContent='running'; document.getElementById('axNativeChip').className='chip on';
+  if(j.note) document.getElementById('axNativeOut').innerHTML='<span class="hint">'+escapeHtml(j.note)+'</span>';
+  if(axNativePoll) clearInterval(axNativePoll);
+  axNativePoll=setInterval(nativeStatus, 2500); nativeStatus();
+}
+async function nativeStatus(){
+  if(!axNativeId) return;
+  const r=await fetch(getApiBase()+'/api/artex-engine/mission?id='+encodeURIComponent(axNativeId));
+  let j=null; try{ j=await r.json(); }catch(e){ return; }
+  if(!j||!j.ok) return;
+  const m=j.mission;
+  const chip=document.getElementById('axNativeChip');
+  chip.textContent=m.status; chip.className='chip '+(m.status==='running'?'on':(m.status==='done'?'on':'off'));
+  const axIntColor={done:'var(--accent)',awaiting_approval:'#ffab40',failed:'var(--danger)',running:'#26c6da'};
+  const intents=(m.intents||[]).map(i=>{ const c=axIntColor[i.status]||'var(--text-muted)'; return '<span style="display:inline-block; padding:1px 8px; margin:2px 3px; border-radius:10px; font-size:9.5px; background:var(--bg-tertiary); color:'+c+'; border:1px solid var(--border-color);">'+escapeHtml(i.tool)+':'+escapeHtml(i.status)+'</span>'; }).join('');
+  const findings=(m.findings||[]).map(f=>'<div style="padding:5px 0; border-bottom:1px solid var(--border-color);"><strong>'+escapeHtml(f.name)+'</strong> '+axSevChip(f.severity)+' <span class="mono" style="font-size:9.5px; color:var(--text-muted);">PoE'+f.poeLevel+'</span><div style="color:var(--text-muted); font-size:11px;">'+escapeHtml((f.summary||'').slice(0,160))+'</div></div>').join('') || '<span class="hint">No findings yet.</span>';
+  document.getElementById('axNativeOut').innerHTML=
+    '<div class="mono" style="font-size:10px; color:var(--text-muted);">'+escapeHtml(m.id)+' · planner round '+m.plannerRounds+' · '+(m.intents||[]).length+' intents · '+(m.findings||[]).length+' findings · '+(m.assets||[]).length+' assets</div>'+
+    '<div style="margin:6px 0;">'+intents+'</div>'+
+    '<div style="font-size:11px; color:var(--text-secondary); margin-bottom:6px;">EXPLORATION: '+(m.exploration||[]).length+' nodes · '+(m.edges||[]).length+' edges</div>'+
+    findings;
+  if(m.status!=='running'){ clearInterval(axNativePoll); axNativePoll=null; }
 }
 refreshArtex();
 setInterval(refreshArtex, 30000);
